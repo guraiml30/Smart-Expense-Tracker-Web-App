@@ -1,0 +1,52 @@
+# SpendWise: the whole stack. From this folder:  docker compose up -d --build
+# No .env needed (defaults below). Ports are chosen NOT to clash with the other projects:
+#   web → http://localhost:5173   api → http://localhost:4000   (Postgres is internal only)
+name: spendwise
+
+x-api-env: &api-env
+  DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/expenses
+  JWT_SECRET: ${JWT_SECRET:-spendwise-dev-secret-change-me}
+  WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:5173}
+  WORKER_TZ: ${WORKER_TZ:-Asia/Kolkata}
+  SEED_DEMO: ${SEED_DEMO:-true}
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: expenses
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d expenses"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: ./apps/api
+    environment: *api-env
+    depends_on:
+      db: { condition: service_healthy }
+    ports: ["4000:4000"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+
+  worker:
+    build: ./apps/api
+    command: ["node", "dist/worker.js"]
+    environment: *api-env
+    depends_on:
+      api: { condition: service_healthy }
+
+  web:
+    build: ./apps/web
+    depends_on:
+      api: { condition: service_healthy }
+    ports: ["5173:80"]
+
+volumes:
+  pgdata:

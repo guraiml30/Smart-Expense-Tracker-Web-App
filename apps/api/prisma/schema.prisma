@@ -1,0 +1,153 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+enum TxnType {
+  EXPENSE
+  INCOME
+}
+
+enum TxnSource {
+  manual
+  csv
+  ocr
+  recurring
+}
+
+enum Period {
+  weekly
+  monthly
+}
+
+model User {
+  id            String          @id @default(cuid())
+  email         String          @unique
+  password      String
+  name          String?
+  currency      String          @default("INR") // base currency for reports
+  createdAt     DateTime        @default(now())
+  txns          Transaction[]
+  budgets       Budget[]
+  categories    Category[]
+  recurring     RecurringRule[]
+  notifications Notification[]
+  rules         CategoryRule[]
+}
+
+model Category {
+  id        String          @id @default(cuid())
+  name      String
+  type      TxnType
+  icon      String?
+  color     String?
+  userId    String
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  txns      Transaction[]
+  budgets   Budget[]
+  recurring RecurringRule[]
+  rules     CategoryRule[]
+
+  @@unique([userId, name, type])
+}
+
+/// amount is always positive; `type` says whether money went out (EXPENSE) or came in (INCOME).
+model Transaction {
+  id             String         @id @default(cuid())
+  userId         String
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type           TxnType        @default(EXPENSE)
+  amount         Decimal        @db.Decimal(14, 2)
+  currency       String // ISO 4217, e.g. INR, USD
+  fxRate         Decimal        @default(1) @db.Decimal(18, 8) // currency -> user's base currency at booking time
+  amountBase     Decimal        @db.Decimal(14, 2)
+  description    String?
+  merchant       String?
+  categoryId     String?
+  category       Category?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  autoCategory   Boolean        @default(false) // true when the categorizer picked it
+  date           DateTime
+  source         TxnSource      @default(manual)
+  recurringId    String?
+  recurring      RecurringRule? @relation(fields: [recurringId], references: [id], onDelete: SetNull)
+  importHash     String? // dedupe key for CSV re-imports
+  createdAt      DateTime       @default(now())
+
+  @@unique([userId, importHash])
+  @@index([userId, date])
+  @@index([userId, categoryId])
+}
+
+/// categoryId = null → overall budget for all expenses.
+model Budget {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  categoryId String?
+  category   Category? @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  period     Period    @default(monthly)
+  amount     Decimal   @db.Decimal(14, 2)
+  currency   String
+  alertPct   Int       @default(80)
+  startOn    DateTime  @default(now())
+  createdAt  DateTime  @default(now())
+}
+
+/// pattern: "daily" | "weekly:MON" | "monthly:1" (day of month, 31 = last day) | "yearly:03-15"
+model RecurringRule {
+  id          String        @id @default(cuid())
+  userId      String
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type        TxnType       @default(EXPENSE)
+  pattern     String
+  amount      Decimal       @db.Decimal(14, 2)
+  currency    String
+  categoryId  String?
+  category    Category?     @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  description String?
+  nextRun     DateTime
+  lastRun     DateTime?
+  active      Boolean       @default(true)
+  createdAt   DateTime      @default(now())
+  txns        Transaction[]
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind      String // budget_alert | budget_exceeded | recurring | import
+  title     String
+  body      String
+  read      Boolean  @default(false)
+  dedupeKey String?
+  createdAt DateTime @default(now())
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, read])
+}
+
+/// Learned from the user re-categorising: "if description contains keyword → category".
+model CategoryRule {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  keyword    String
+  categoryId String
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+
+  @@unique([userId, keyword])
+}
+
+/// Units of `quote` per 1 USD. Refreshed daily from a free FX feed, seeded with static fallbacks.
+model FxRate {
+  quote     String   @id
+  rate      Decimal  @db.Decimal(18, 8)
+  updatedAt DateTime @updatedAt
+}
